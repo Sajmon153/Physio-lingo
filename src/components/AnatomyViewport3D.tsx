@@ -534,6 +534,12 @@ export const AnatomyViewport3D = React.forwardRef<
     const [layerMeshCounts, setLayerMeshCounts] = useState<Partial<Record<AnatomicalLayerId, number>>>({});
     const [loadingOverlayLayers, setLoadingOverlayLayers] = useState(false);
     const [hiddenPartIds, setHiddenPartIds] = useState<string[]>([]);
+    const [removeStructureMode, setRemoveStructureMode] = useState(false);
+    const removeStructureModeRef = useRef(false);
+    removeStructureModeRef.current = removeStructureMode;
+    const [internalSelectedPartId, setInternalSelectedPartId] = useState<string | null>(null);
+    const activeSelectedPartId = effectiveSelectedId ?? internalSelectedPartId;
+    const hotspotCardDismissedRef = useRef(false);
     const [isolatedMusclePartId, setIsolatedMusclePartId] = useState<string | null>(null);
     const [showHiddenPanel, setShowHiddenPanel] = useState(false);
     const [partLabelsById, setPartLabelsById] = useState<Record<string, string>>({});
@@ -838,9 +844,13 @@ export const AnatomyViewport3D = React.forwardRef<
         if (zonePos) {
           setBoneZoneMode('landmarks');
           boneZoneModeRef.current = 'landmarks';
-          setSelectedHotspot(zonePos.landmark);
-          selectedHotspotRef.current = zonePos.landmark;
-          refs.selectedId = (zonePos.mesh.userData.id as string) || null;
+          if (!hotspotCardDismissedRef.current) {
+            setSelectedHotspot(zonePos.landmark);
+            selectedHotspotRef.current = zonePos.landmark;
+          }
+          const parentId = (zonePos.mesh.userData.id as string) || null;
+          refs.selectedId = parentId;
+          setInternalSelectedPartId(parentId);
           applyVisualHighlights();
           refs.focusHotspot?.(zonePos.landmark, true);
           refs.renderNow();
@@ -868,6 +878,7 @@ export const AnatomyViewport3D = React.forwardRef<
       setSelectedHotspot(null);
       selectedHotspotRef.current = null;
       refs.selectedId = primaryId;
+      setInternalSelectedPartId(primaryId);
       if (isMuscle) {
         setBoneZoneMode('attachments');
         boneZoneModeRef.current = 'attachments';
@@ -1324,6 +1335,7 @@ export const AnatomyViewport3D = React.forwardRef<
       }
       if (
         effectiveIsolatedTarget &&
+        hiddenSet.size === 0 &&
         refs.interactables.length > 0 &&
         refs.interactables.every((m) => !m.visible)
       ) {
@@ -1349,23 +1361,32 @@ export const AnatomyViewport3D = React.forwardRef<
           setSelectedHotspot(null);
         }
       }
-      if (effectiveIsolatedTarget) {
-        focusIsolatedStudyTarget(effectiveIsolatedTarget);
-      } else {
-        applyVisualHighlights();
-        refs.renderNow();
-        refs.requestRender();
-      }
+      applyVisualHighlights();
+      refs.renderNow();
+      refs.requestRender();
     }, [
       layerFilter,
       visibleLayers,
       hiddenPartIds,
-      selectedHotspot,
       isolatedMusclePartId,
       clinicalNerveHighlight,
       dermatomeHighlight,
       clinicalTestHighlight,
       biomechanicsHighlight,
+      effectiveIsolatedTarget?.structureId,
+      effectiveIsolatedTarget?.contextMode,
+      effectiveIsolatedTarget?.preferredSide,
+    ]);
+
+    useEffect(() => {
+      hotspotCardDismissedRef.current = false;
+    }, [effectiveIsolatedTarget?.structureId]);
+
+    useEffect(() => {
+      if (!effectiveIsolatedTarget) return;
+      focusIsolatedStudyTarget(effectiveIsolatedTarget);
+      // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, [
       effectiveIsolatedTarget?.structureId,
       effectiveIsolatedTarget?.contextMode,
       effectiveIsolatedTarget?.preferredSide,
@@ -3649,10 +3670,31 @@ export const AnatomyViewport3D = React.forwardRef<
       const primaryHit = pickBestHit(hits);
 
       if (primaryHit) {
+        // Priority 0: Interactive structure removal mode (click any 3D structure to remove/hide it)
+        if (removeStructureModeRef.current) {
+          const hitMeshId = primaryHit.object.userData.id as string | undefined;
+          if (hitMeshId) {
+            setHiddenPartIds((prev) =>
+              prev.includes(hitMeshId) ? prev : [...prev, hitMeshId],
+            );
+            hotspotCardDismissedRef.current = true;
+            selectedHotspotRef.current = null;
+            setSelectedHotspot(null);
+            setInternalSelectedPartId(null);
+            setHoveredName(null);
+            onSelectPartRef.current(null);
+            requestRender();
+            return;
+          }
+        }
+
         // Priority 1: Triangle-level detection of vertex-colored bone surface zone
         const hitZone = detectHitBoneSurfaceZone(primaryHit, boneZoneModeRef.current);
         if (hitZone) {
+          hotspotCardDismissedRef.current = false;
+          selectedHotspotRef.current = hitZone;
           setSelectedHotspot(hitZone);
+          setInternalSelectedPartId((primaryHit.object.userData.id as string | undefined) ?? null);
           setShowHiddenPanel(false);
           const zonePos = getBoneZoneWorldPosition(refs.interactables, hitZone.id);
           refs.pivotOnPoint(zonePos?.worldPos ?? primaryHit.point, 0.08);
@@ -3694,7 +3736,9 @@ export const AnatomyViewport3D = React.forwardRef<
           layerId === 'muscle' &&
           Boolean(tendinousNamePl) &&
           isRaycastHitOnTendinousPart(hitObj, primaryHit.face);
+        selectedHotspotRef.current = null;
         setSelectedHotspot(null);
+        setInternalSelectedPartId((id as string | undefined) ?? null);
         if (id) {
           refs.pivotOnPart(id, primaryHit.point);
         } else {
@@ -4260,20 +4304,6 @@ export const AnatomyViewport3D = React.forwardRef<
             <span>RTG</span>
           </button>
 
-          <button
-            type="button"
-            onClick={() => setExploded((prev) => !prev)}
-            title="Rozsuń warstwy mięśniowe i kostne"
-            className={`inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-xl border border-b-3 px-2.5 py-1 text-xs font-bold transition active:translate-y-0.5 active:border-b ${
-              exploded
-                ? 'border-emerald-700 bg-emerald-500 text-white'
-                : 'border-[#c2d8ca] bg-white text-[#26382e] hover:bg-[#f4faf6] dark:border-[#294737] dark:bg-[#182b21] dark:text-[#e6f2ea] dark:hover:bg-[#233d2f]'
-            }`}
-          >
-            <Layers className="h-3.5 w-3.5" />
-            <span>{exploded ? 'Złóż warstwy' : 'Rozsuń warstwy'}</span>
-          </button>
-
           <div
             data-testid="toggle-bony-landmarks-btn"
             className="flex shrink-0 items-center rounded-xl border border-[#c2d8ca] bg-white p-0.5 dark:border-[#294737] dark:bg-[#182b21]"
@@ -4326,46 +4356,6 @@ export const AnatomyViewport3D = React.forwardRef<
             </button>
           )}
 
-          {!selectedHotspot && effectiveSelectedId && Boolean(partLabelsById[effectiveSelectedId]) && (
-            <button
-              type="button"
-              data-testid="cut-selected-structure-btn"
-              onClick={() => {
-                setHiddenPartIds((prev) =>
-                  prev.includes(effectiveSelectedId) ? prev : [...prev, effectiveSelectedId],
-                );
-                onSelectPart(null);
-              }}
-              title="Wytnij / ukryj zaznaczoną strukturę, aby odsłonić głębsze warstwy"
-              className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-xl border border-b-3 border-amber-600 bg-amber-500 px-2 py-1 text-[11px] font-bold text-white transition hover:bg-amber-600 active:translate-y-0.5 active:border-b"
-            >
-              <EyeOff className="h-3.5 w-3.5" />
-              <span>Ukryj warstwę</span>
-            </button>
-          )}
-
-          {hiddenPartIds.length > 0 && (
-            <button
-              type="button"
-              data-testid="hidden-parts-toggle-btn"
-              onClick={() => {
-                setShowHiddenPanel((prev) => {
-                  const next = !prev;
-                  if (next) setSelectedHotspot(null);
-                  return next;
-                });
-              }}
-              className={`inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-xl border border-b-3 px-2 py-1 text-[11px] font-bold transition ${
-                showHiddenPanel
-                  ? 'border-emerald-700 bg-emerald-600 text-white'
-                  : 'border-[#c2d8ca] bg-white text-[#26382e] hover:bg-[#f4faf6] dark:border-[#294737] dark:bg-[#182b21] dark:text-[#e6f2ea]'
-              }`}
-            >
-              <Eye className="h-3.5 w-3.5" />
-              <span>Ukryte ({hiddenPartIds.length})</span>
-            </button>
-          )}
-
           <button
             type="button"
             onClick={() => sceneRefs.current.resetCamera()}
@@ -4407,10 +4397,85 @@ export const AnatomyViewport3D = React.forwardRef<
 
         {/* Hover structure tag */}
         {hoveredName && (
-          <div className="pointer-events-none absolute top-3 left-3 z-10 inline-flex items-center rounded-lg border border-emerald-500/30 bg-[#0a1410]/90 px-2.5 py-1 text-xs font-semibold text-amber-300 shadow">
+          <div className="pointer-events-none absolute top-3 left-3 z-10 max-w-[55%] truncate rounded-lg border border-emerald-500/30 bg-[#0a1410]/90 px-2.5 py-1 text-xs font-semibold text-amber-300 shadow">
             {hoveredName}
           </div>
         )}
+
+        {/* Top-Right Structure Removal & Restore Controls on the 3D Model */}
+        <div
+          data-testid="viewport-top-right-remove-controls"
+          className="absolute top-3 right-3 z-20 flex flex-wrap items-center justify-end gap-1.5"
+        >
+          <button
+            type="button"
+            data-testid="top-right-remove-structure-btn"
+            onClick={() => {
+              setRemoveStructureMode((prev) => !prev);
+            }}
+            title={
+              removeStructureMode
+                ? 'Tryb usuwania aktywny: kliknij dowolną strukturę na modelu 3D, aby ją usunąć (ukryć). Kliknij ponownie przycisk, aby wyłączyć.'
+                : 'Włącz tryb usuwania struktur na modelu 3D (kliknięcie struktury na modelu ukryje ją)'
+            }
+            className={`inline-flex items-center gap-1.5 rounded-xl border px-2.5 py-1.5 text-xs font-extrabold shadow-lg backdrop-blur-md transition ${
+              removeStructureMode
+                ? 'border-amber-300 bg-amber-500 text-amber-950 ring-2 ring-amber-300/70'
+                : 'border-emerald-500/45 bg-[#0a1410]/88 text-emerald-100 hover:border-amber-400 hover:bg-[#14261c]'
+            }`}
+          >
+            <EyeOff className="h-3.5 w-3.5 shrink-0" />
+            <span>{removeStructureMode ? 'Usuwanie: WŁ. (kliknij model)' : 'Usuń strukturę'}</span>
+          </button>
+
+          {activeSelectedPartId && Boolean(partLabelsById[activeSelectedPartId]) && (
+            <button
+              type="button"
+              data-testid="cut-selected-structure-btn"
+              onClick={() => {
+                setHiddenPartIds((prev) =>
+                  prev.includes(activeSelectedPartId) ? prev : [...prev, activeSelectedPartId],
+                );
+                hotspotCardDismissedRef.current = true;
+                selectedHotspotRef.current = null;
+                setSelectedHotspot(null);
+                setInternalSelectedPartId(null);
+                onSelectPart(null);
+              }}
+              title="Usuń (ukryj) aktualnie zaznaczoną strukturę z modelu 3D"
+              className="inline-flex items-center gap-1 rounded-xl border border-amber-400 bg-amber-500/95 px-2.5 py-1.5 text-xs font-extrabold text-amber-950 shadow-lg backdrop-blur-md transition hover:bg-amber-400"
+            >
+              <X className="h-3.5 w-3.5 shrink-0" />
+              <span>Usuń zaznaczoną</span>
+            </button>
+          )}
+
+          {hiddenPartIds.length > 0 && (
+            <button
+              type="button"
+              data-testid="hidden-parts-toggle-btn"
+              onClick={() => {
+                setShowHiddenPanel((prev) => {
+                  const next = !prev;
+                  if (next) {
+                    setShowLayersPanel(false);
+                    setShowClippingPanel(false);
+                    setSelectedHotspot(null);
+                  }
+                  return next;
+                });
+              }}
+              className={`inline-flex items-center gap-1 rounded-xl border px-2.5 py-1.5 text-xs font-extrabold shadow-lg backdrop-blur-md transition ${
+                showHiddenPanel
+                  ? 'border-emerald-300 bg-emerald-600 text-white'
+                  : 'border-emerald-400/60 bg-[#0a1410]/88 text-emerald-200 hover:bg-emerald-900/70'
+              }`}
+            >
+              <Eye className="h-3.5 w-3.5 shrink-0" />
+              <span>Ukryte ({hiddenPartIds.length})</span>
+            </button>
+          )}
+        </div>
 
         {/* Floating Mobile-Ergonomic 3D Navigation Controls (+ / − / Rotate↔Pan / Recenter) */}
         <div
@@ -4642,7 +4707,7 @@ export const AnatomyViewport3D = React.forwardRef<
         {showClippingPanel && (
           <div
             data-testid="clipping-panel"
-            className="absolute top-3 right-3 z-30 w-72 max-w-[calc(100%-1.5rem)] rounded-2xl border-2 border-emerald-600 bg-white/95 p-3.5 shadow-2xl backdrop-blur-md sm:w-80 dark:border-emerald-700 dark:bg-[#112018]/95"
+            className="absolute top-14 right-3 z-30 w-72 max-w-[calc(100%-1.5rem)] rounded-2xl border-2 border-emerald-600 bg-white/95 p-3.5 shadow-2xl backdrop-blur-md sm:w-80 dark:border-emerald-700 dark:bg-[#112018]/95"
           >
             <div className="flex items-center justify-between gap-2 border-b border-[#d6e7dc] pb-2 dark:border-[#233d2f]">
               <span className="inline-flex items-center gap-1.5 text-xs font-extrabold text-[#16291f] dark:text-[#e6f2ea]">
@@ -4749,7 +4814,7 @@ export const AnatomyViewport3D = React.forwardRef<
         {showLayersPanel && (
           <div
             data-testid="anatomy-layers-panel"
-            className="absolute top-3 right-3 z-30 w-72 max-w-[calc(100%-1.5rem)] rounded-2xl border-2 border-emerald-600 bg-white/95 p-3 shadow-2xl backdrop-blur-md sm:w-80 dark:border-emerald-700 dark:bg-[#112018]/95"
+            className="absolute top-14 right-3 z-30 w-72 max-w-[calc(100%-1.5rem)] rounded-2xl border-2 border-emerald-600 bg-white/95 p-3 shadow-2xl backdrop-blur-md sm:w-80 dark:border-emerald-700 dark:bg-[#112018]/95"
           >
             <div className="flex items-center justify-between gap-2 border-b border-[#d6e7dc] pb-1.5 dark:border-[#233d2f]">
               <span className="text-xs font-extrabold text-[#16291f] dark:text-[#e6f2ea]">
@@ -4912,7 +4977,7 @@ export const AnatomyViewport3D = React.forwardRef<
         {showHiddenPanel && hiddenPartIds.length > 0 && (
           <div
             data-testid="hidden-parts-restore-panel"
-            className="absolute top-3 right-3 z-30 w-72 max-w-[calc(100%-1.5rem)] rounded-2xl border-2 border-emerald-600 bg-white/95 p-3 shadow-2xl backdrop-blur-md sm:w-80 dark:border-emerald-700 dark:bg-[#112018]/95"
+            className="absolute top-14 right-3 z-30 w-72 max-w-[calc(100%-1.5rem)] rounded-2xl border-2 border-emerald-600 bg-white/95 p-3 shadow-2xl backdrop-blur-md sm:w-80 dark:border-emerald-700 dark:bg-[#112018]/95"
           >
             <div className="flex items-center justify-between gap-2 border-b border-[#d6e7dc] pb-2 dark:border-[#233d2f]">
               <span className="text-xs font-extrabold text-[#16291f] dark:text-[#e6f2ea]">
@@ -4979,27 +5044,25 @@ export const AnatomyViewport3D = React.forwardRef<
         {!hideHotspotOverlay && selectedHotspot && (
           <div
             data-testid="hotspot-detail-card"
-            className="absolute right-3 bottom-3 z-30 w-[calc(100%-1.5rem)] max-w-sm rounded-2xl border-2 border-emerald-500 bg-white/95 p-3.5 shadow-2xl backdrop-blur-md sm:w-auto sm:p-4 dark:border-emerald-600 dark:bg-[#112018]/95"
+            className="absolute right-3 bottom-3 z-30 w-[calc(100%-1.5rem)] max-w-xs rounded-2xl border-2 border-emerald-500 bg-white/95 p-3 shadow-2xl backdrop-blur-md sm:w-auto dark:border-emerald-600 dark:bg-[#112018]/95"
           >
-            <div className="flex items-start justify-between gap-3">
-              <div>
-                <div className="flex items-center gap-2">
-                  <span
-                    className={`inline-block rounded-lg px-2 py-0.5 text-[10px] font-extrabold uppercase tracking-wider ${
-                      selectedHotspot.type === 'pp'
-                        ? 'bg-emerald-100 text-emerald-800 dark:bg-emerald-950 dark:text-emerald-300'
-                        : selectedHotspot.type === 'pk'
-                          ? 'bg-green-100 text-green-800 dark:bg-green-950 dark:text-green-300'
-                          : 'bg-amber-100 text-amber-800 dark:bg-amber-950 dark:text-amber-300'
-                    }`}
-                  >
-                    {selectedHotspot.type === 'pp'
-                      ? 'PP • Przyczep początkowy'
+            <div className="flex items-start justify-between gap-2.5">
+              <div className="min-w-0">
+                <span
+                  className={`inline-block rounded-lg px-2 py-0.5 text-[10px] font-extrabold uppercase tracking-wider ${
+                    selectedHotspot.type === 'pp'
+                      ? 'bg-emerald-100 text-emerald-800 dark:bg-emerald-950 dark:text-emerald-300'
                       : selectedHotspot.type === 'pk'
-                        ? 'PK • Przyczep końcowy'
-                        : 'Punkt kostny'}
-                  </span>
-                </div>
+                        ? 'bg-green-100 text-green-800 dark:bg-green-950 dark:text-green-300'
+                        : 'bg-amber-100 text-amber-800 dark:bg-amber-950 dark:text-amber-300'
+                  }`}
+                >
+                  {selectedHotspot.type === 'pp'
+                    ? 'PP • Przyczep początkowy'
+                    : selectedHotspot.type === 'pk'
+                      ? 'PK • Przyczep końcowy'
+                      : 'Punkt kostny'}
+                </span>
                 <h4 className="mt-1 text-sm font-black text-[#16291f] dark:text-[#e6f2ea]">
                   {selectedHotspot.namePl}
                 </h4>
@@ -5011,62 +5074,44 @@ export const AnatomyViewport3D = React.forwardRef<
               </div>
               <button
                 type="button"
-                onClick={() => setSelectedHotspot(null)}
-                className="rounded-lg p-1 text-[#6b8274] hover:bg-[#f4faf6] hover:text-[#16291f] dark:hover:bg-[#182b21] dark:hover:text-[#e6f2ea]"
+                data-testid="close-hotspot-card-btn"
+                aria-label="Zamknij planszę"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  hotspotCardDismissedRef.current = true;
+                  selectedHotspotRef.current = null;
+                  setSelectedHotspot(null);
+                }}
+                className="inline-flex shrink-0 items-center justify-center rounded-lg border border-[#c2d8ca] bg-[#f4faf6] p-1.5 text-[#26382e] transition hover:border-rose-400 hover:bg-rose-50 hover:text-rose-700 dark:border-[#294737] dark:bg-[#182b21] dark:text-[#e6f2ea]"
               >
                 <X className="h-4 w-4" />
               </button>
             </div>
 
             {selectedHotspot.attachedMuscles && selectedHotspot.attachedMuscles.length > 0 && (
-              <div className="mt-2.5">
-                <span className="text-[11px] font-extrabold text-[#26382e] dark:text-[#c7dbcf]">
-                  Przyczepione mięśnie / struktury (kliknij, aby podświetlić):
-                </span>
-                <ul className="mt-1 space-y-1 text-xs text-[#354c3f] dark:text-[#c7dbcf]">
-                  {selectedHotspot.attachedMuscles.map((m, idx) => (
-                    <li key={idx}>
-                      <button
-                        type="button"
-                        data-testid={`hotspot-attached-muscle-${idx}`}
-                        onClick={() =>
-                          isolateAttachedMuscleByText(
-                            m,
-                            (selectedHotspot as BonyLandmarkExtended).side,
-                          )
-                        }
-                        className="flex w-full items-center gap-1.5 rounded-lg px-1.5 py-0.5 text-left font-medium transition hover:bg-emerald-50 hover:text-emerald-800 dark:hover:bg-[#182b21] dark:hover:text-emerald-300"
-                      >
-                        <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-emerald-500" />
-                        <span className="underline decoration-emerald-500/40 underline-offset-2">
-                          {m}
-                        </span>
-                      </button>
-                    </li>
-                  ))}
-                </ul>
-              </div>
+              <ul className="mt-2 max-h-28 space-y-1 overflow-y-auto text-xs text-[#354c3f] dark:text-[#c7dbcf]">
+                {selectedHotspot.attachedMuscles.map((m, idx) => (
+                  <li key={idx}>
+                    <button
+                      type="button"
+                      data-testid={`hotspot-attached-muscle-${idx}`}
+                      onClick={() =>
+                        isolateAttachedMuscleByText(
+                          m,
+                          (selectedHotspot as BonyLandmarkExtended).side,
+                        )
+                      }
+                      className="flex w-full items-center gap-1.5 rounded-lg px-1.5 py-0.5 text-left font-medium transition hover:bg-emerald-50 hover:text-emerald-800 dark:hover:bg-[#182b21] dark:hover:text-emerald-300"
+                    >
+                      <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-emerald-500" />
+                      <span className="underline decoration-emerald-500/40 underline-offset-2">
+                        {m}
+                      </span>
+                    </button>
+                  </li>
+                ))}
+              </ul>
             )}
-
-            {selectedHotspot.clinicalNotes && (
-              <div className="mt-2.5 rounded-xl border border-[#d6e7dc] bg-[#f4faf6] p-2.5 text-xs text-[#26382e] dark:border-[#233d2f] dark:bg-[#0b1510] dark:text-[#c7dbcf]">
-                <span className="font-bold text-emerald-700 dark:text-emerald-400">
-                  Klinika & Palpacja:{' '}
-                </span>
-                {selectedHotspot.clinicalNotes}
-              </div>
-            )}
-
-            <div className="mt-3 flex items-center justify-between border-t border-[#d6e7dc] pt-2 text-[10px] text-[#6b8274] dark:border-[#233d2f]">
-              <span>Atlas Nettera • anatomik.pl</span>
-              <button
-                type="button"
-                onClick={() => sceneRefs.current.focusHotspot?.(selectedHotspot)}
-                className="font-bold text-emerald-600 hover:underline dark:text-emerald-400"
-              >
-                Skup kamerę na punkcie
-              </button>
-            </div>
           </div>
         )}
 
