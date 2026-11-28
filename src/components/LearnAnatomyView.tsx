@@ -20,8 +20,10 @@ import {
   Zap,
 } from 'lucide-react';
 import { ANATOMY_DB, ANATOMY_MAP } from '../data/anatomyDb';
+import { BONY_LANDMARKS } from '../data/bonyLandmarks';
 import { MUSCLE_ACTIONS_MAP } from '../data/muscleActionsDb';
 import { formatBilingualName } from '../three/anatomyTranslator';
+import { resolveAttachedMuscleTarget } from '../three/boneSurfaceZones';
 import {
   AnatomicalStructure,
   LessonNode,
@@ -77,6 +79,7 @@ export const LearnAnatomyView: React.FC<LearnAnatomyViewProps> = ({
   const [isSessionFinished, setIsSessionFinished] = useState(false);
   const [sessionXpEarned, setSessionXpEarned] = useState(0);
   const [inspectedPartInfo, setInspectedPartInfo] = useState<SelectedPartInfo | null>(null);
+  const [previewAttachedStructureId, setPreviewAttachedStructureId] = useState<string | null>(null);
 
   const isDarkMode = progress.theme === 'dark';
   const learnedSet = useMemo(
@@ -137,7 +140,63 @@ export const LearnAnatomyView: React.FC<LearnAnatomyViewProps> = ({
     setSelectedMicroOptionId(null);
     setShowLiveMotionSim(false);
     setInspectedPartInfo(null);
+    setPreviewAttachedStructureId(null);
   }, [stepIndex]);
+
+  const attachedMusclesList = useMemo(() => {
+    if (!currentStructure) return [];
+    const fallbackLandmarkIds: Record<string, string> = {
+      fossa_supraspinata: 'scapula_supraspinous_fossa_r',
+      fossa_infraspinata: 'scapula_infraspinous_fossa_r',
+      cavitas_glenoidalis: 'shoulder_labrum_glenoidale_r',
+      acetabulum: 'pelvis_aiis_r',
+    };
+    const fbId = fallbackLandmarkIds[currentStructure.id];
+    const directLandmarks = BONY_LANDMARKS.filter(
+      (lm) =>
+        lm.side !== 'left' &&
+        (lm.structureId === currentStructure.id ||
+          lm.id === currentStructure.id ||
+          (fbId && lm.id === fbId)),
+    );
+    const matches =
+      directLandmarks.length > 0
+        ? directLandmarks
+        : BONY_LANDMARKS.filter(
+            (lm) => lm.side !== 'left' && lm.boneId === currentStructure.id,
+          );
+
+    const unique = new Set<string>();
+    for (const lm of matches) {
+      for (const m of lm.attachedMuscles ?? []) {
+        if (m.trim()) unique.add(m.trim());
+      }
+    }
+    if (unique.size > 0) {
+      return Array.from(unique).slice(0, 8);
+    }
+
+    if (
+      currentStructure.category === 'bone' ||
+      currentStructure.category === 'ligament' ||
+      currentStructure.category === 'joint_ligament'
+    ) {
+      return currentStructure.pk
+        .split(/[;]/)
+        .map((s) => s.trim())
+        .filter((s) => s.length > 2)
+        .slice(0, 6);
+    }
+
+    if (currentStructure.category === 'muscle') {
+      return [
+        `PP: ${currentStructure.pp}`,
+        `PK: ${currentStructure.pk}`,
+      ];
+    }
+
+    return [];
+  }, [currentStructure]);
 
   const handleAdvanceStep = () => {
     if (!activeLesson || !currentStep) return;
@@ -406,9 +465,9 @@ export const LearnAnatomyView: React.FC<LearnAnatomyViewProps> = ({
               ) : (
                 <AnatomyViewport3D
                   region={currentStructure.region}
-                  highlightedStructureId={currentStructure.id}
+                  highlightedStructureId={previewAttachedStructureId ?? currentStructure.id}
                   isolatedStudyTarget={{
-                    structureId: currentStructure.id,
+                    structureId: previewAttachedStructureId ?? currentStructure.id,
                     contextMode: isolationMode,
                     preferredSide: 'right',
                   }}
@@ -525,6 +584,77 @@ export const LearnAnatomyView: React.FC<LearnAnatomyViewProps> = ({
                           {currentStructure.functionDesc}
                         </p>
                       </div>
+
+                      {/* Lista mięśni / przyczepów pomiędzy Rolą w układzie ruchu a Wskazówką do zapamiętania */}
+                      {attachedMusclesList.length > 0 && (
+                        <div
+                          data-testid="learn-attached-muscles-box"
+                          className="rounded-2xl border border-emerald-200 bg-emerald-50/55 p-3.5 dark:border-emerald-800/70 dark:bg-emerald-950/25"
+                        >
+                          <div className="flex flex-wrap items-center justify-between gap-2">
+                            <span className="text-xs font-extrabold uppercase tracking-wide text-emerald-900 dark:text-emerald-300">
+                              {currentStructure.category === 'muscle'
+                                ? 'Przyczepy mięśnia (PP i PK)'
+                                : 'Przyczepione mięśnie / struktury'}
+                            </span>
+                            {previewAttachedStructureId && (
+                              <button
+                                type="button"
+                                onClick={() => setPreviewAttachedStructureId(null)}
+                                className="rounded-lg border border-emerald-600 bg-white px-2 py-0.5 text-[11px] font-extrabold text-emerald-800 hover:bg-emerald-50 dark:bg-[#112018] dark:text-emerald-200"
+                              >
+                                Wróć do: {currentStructure.namePl}
+                              </button>
+                            )}
+                          </div>
+                          <ul className="mt-2 space-y-1.5 text-xs text-[#16291f] dark:text-[#e6f2ea]">
+                            {attachedMusclesList.map((mText, idx) => {
+                              const resolved = resolveAttachedMuscleTarget(mText);
+                              const canPreview = Boolean(
+                                resolved.structureId &&
+                                  resolved.structureId !== currentStructure.id,
+                              );
+                              const isPreviewActive =
+                                canPreview && previewAttachedStructureId === resolved.structureId;
+
+                              return (
+                                <li key={idx}>
+                                  {canPreview ? (
+                                    <button
+                                      type="button"
+                                      data-testid={`learn-attached-muscle-${idx}`}
+                                      onClick={() =>
+                                        setPreviewAttachedStructureId((prev) =>
+                                          prev === resolved.structureId
+                                            ? null
+                                            : (resolved.structureId ?? null),
+                                        )
+                                      }
+                                      className={`flex w-full items-start gap-2 rounded-xl border px-2.5 py-1.5 text-left font-semibold transition ${
+                                        isPreviewActive
+                                          ? 'border-emerald-600 bg-emerald-600 text-white shadow-xs'
+                                          : 'border-emerald-200/80 bg-white/90 text-[#16291f] hover:border-emerald-500 hover:bg-emerald-50 dark:border-emerald-800/60 dark:bg-[#112018] dark:text-emerald-100'
+                                      }`}
+                                    >
+                                      <span
+                                        className={`mt-1.5 h-1.5 w-1.5 shrink-0 rounded-full ${
+                                          isPreviewActive ? 'bg-white' : 'bg-emerald-500'
+                                        }`}
+                                      />
+                                      <span className="leading-snug">{mText}</span>
+                                    </button>
+                                  ) : (
+                                    <div className="flex items-start gap-2 rounded-xl border border-emerald-200/60 bg-white/80 px-2.5 py-1.5 font-medium dark:border-emerald-900/50 dark:bg-[#112018]">
+                                      <span className="mt-1.5 h-1.5 w-1.5 shrink-0 rounded-full bg-emerald-500" />
+                                      <span className="leading-snug">{mText}</span>
+                                    </div>
+                                  )}
+                                </li>
+                              );
+                            })}
+                          </ul>
+                        </div>
+                      )}
 
                       <div className="rounded-2xl border border-amber-200 bg-amber-50/70 p-3.5 dark:border-amber-800/60 dark:bg-amber-950/30">
                         <div className="flex items-center gap-1.5 text-xs font-extrabold uppercase tracking-wide text-amber-900 dark:text-amber-300">

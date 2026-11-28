@@ -5094,31 +5094,6 @@ export const AnatomyViewport3D = React.forwardRef<
                 <X className="h-4 w-4" />
               </button>
             </div>
-
-            {selectedHotspot.attachedMuscles && selectedHotspot.attachedMuscles.length > 0 && (
-              <ul className="mt-2 max-h-28 space-y-1 overflow-y-auto text-xs text-[#354c3f] dark:text-[#c7dbcf]">
-                {selectedHotspot.attachedMuscles.map((m, idx) => (
-                  <li key={idx}>
-                    <button
-                      type="button"
-                      data-testid={`hotspot-attached-muscle-${idx}`}
-                      onClick={() =>
-                        isolateAttachedMuscleByText(
-                          m,
-                          (selectedHotspot as BonyLandmarkExtended).side,
-                        )
-                      }
-                      className="flex w-full items-center gap-1.5 rounded-lg px-1.5 py-0.5 text-left font-medium transition hover:bg-emerald-50 hover:text-emerald-800 dark:hover:bg-[#182b21] dark:hover:text-emerald-300"
-                    >
-                      <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-emerald-500" />
-                      <span className="underline decoration-emerald-500/40 underline-offset-2">
-                        {m}
-                      </span>
-                    </button>
-                  </li>
-                ))}
-              </ul>
-            )}
           </div>
         )}
 
