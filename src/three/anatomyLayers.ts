@@ -1110,6 +1110,11 @@ export function buildSynthesizedAnatomicalTendons(modelRoot: THREE.Object3D): Sy
     if (/\btibia\b/.test(clean) && !/\btibialis|fibula|bursa|sheath\b/.test(clean)) registerKey('tibia');
     if (/\bvastus\s+lateralis\b/.test(clean)) registerKey('vastus_lateralis');
     if (/\bgluteus\s+maximus\b/.test(clean)) registerKey('gluteus_maximus');
+    if (/\bscapula\b/.test(clean) && !/\bbursa|ligament|muscle|nerve|artery|vein\b/.test(clean)) registerKey('scapula');
+    if (/\bhumerus\b/.test(clean) && !/\bbursa|ligament|muscle|nerve|artery|vein\b/.test(clean)) registerKey('humerus');
+    if (/\b(hip\s+bone|ilium)\b/.test(clean) && !/\bbursa|ligament|muscle\b/.test(clean)) registerKey('hip_bone');
+    if (/\b(third\s+metacarpal|metacarpal\s+bone)\b/.test(clean)) registerKey('metacarpal');
+    if (/\b(second\s+metatarsal|third\s+metatarsal|metatarsal\s+bone)\b/.test(clean)) registerKey('metatarsal');
   });
 
   for (const side of ['right', 'left'] as const) {
@@ -1276,6 +1281,212 @@ export function buildSynthesizedAnatomicalTendons(modelRoot: THREE.Object3D): Sy
         layerId: 'tendon',
         side,
         anatomicalX: latX,
+      });
+    }
+
+    // 5. Więzadło kruczo-barkowe (Ligamentum coracoacromiale) — sklepienie podbarkowe nad stawem ramiennym
+    const scapulaBox = map.get('scapula');
+    const humerusBox = map.get('humerus');
+    if (scapulaBox) {
+      // Coracoid process sits anteromedially near upper third of scapula; acromion sits posterolaterally at lateral apex
+      const latApexX = side === 'right' ? scapulaBox.min.x + 0.008 : scapulaBox.max.x - 0.008;
+      const coracoidX = side === 'right' ? scapulaBox.min.x + 0.036 : scapulaBox.max.x - 0.036;
+      const topY = scapulaBox.max.y - 0.008;
+      const coracoidY = scapulaBox.max.y - 0.024;
+      const frontZ = scapulaBox.max.z - 0.004;
+      const acromionZ = (scapulaBox.min.z + scapulaBox.max.z) * 0.5 + 0.006;
+
+      const caPts = [
+        new THREE.Vector3(coracoidX, coracoidY, frontZ),
+        new THREE.Vector3(
+          (coracoidX + latApexX) * 0.5,
+          (coracoidY + topY) * 0.5 + 0.004,
+          (frontZ + acromionZ) * 0.5 + 0.003,
+        ),
+        new THREE.Vector3(latApexX, topY, acromionZ),
+      ];
+      const caGeo = createSculptedFlatTendonGeometry(
+        caPts,
+        [0.0065, 0.0075, 0.0085],
+        [0.0028, 0.0032, 0.003],
+        14,
+        12,
+      );
+      const caMesh = new THREE.Mesh(
+        caGeo,
+        createMaterialForLayer('ligament', 'Coraco-acromial ligament')!,
+      );
+      caMesh.name = `Coraco-acromial ligament.${side === 'right' ? 'r' : 'l'}`;
+      results.push({
+        mesh: caMesh,
+        rawName: caMesh.name,
+        namePl: `Więzadło kruczo-barkowe${sideSuffixPl}`,
+        nameLt: 'Ligamentum coracoacromiale',
+        nameEn: 'Coraco-acromial ligament',
+        structureId: 'lig_coracoacromiale',
+        category: 'ligament',
+        layerId: 'ligament',
+        side,
+        anatomicalX: (coracoidX + latApexX) * 0.5,
+      });
+    }
+
+    // 6. Obrąbek stawowy łopatki (Labrum glenoidale) — pierścień włóknisto-chrzęstny wydrążenia stawowego
+    if (scapulaBox && humerusBox) {
+      const glenX = side === 'right' ? scapulaBox.min.x + 0.016 : scapulaBox.max.x - 0.016;
+      const glenY = scapulaBox.max.y - 0.036;
+      const glenZ = (scapulaBox.min.z + scapulaBox.max.z) * 0.5 + 0.004;
+      const rY = 0.015;
+      const rZ = 0.012;
+      const ringPts: THREE.Vector3[] = [];
+      for (let k = 0; k <= 12; k++) {
+        const ang = (k / 12) * Math.PI * 2;
+        ringPts.push(
+          new THREE.Vector3(
+            glenX + signX * Math.cos(ang) * 0.0025,
+            glenY + Math.sin(ang) * rY,
+            glenZ + Math.cos(ang) * rZ,
+          ),
+        );
+      }
+      const labGeo = createSculptedFlatTendonGeometry(
+        ringPts,
+        [0.0028, 0.003, 0.0028, 0.003, 0.0028],
+        [0.0028, 0.003, 0.0028, 0.003, 0.0028],
+        24,
+        10,
+      );
+      const labMesh = new THREE.Mesh(
+        labGeo,
+        createMaterialForLayer('cartilage', 'Glenoid labrum')!,
+      );
+      labMesh.name = `Glenoid labrum.${side === 'right' ? 'r' : 'l'}`;
+      results.push({
+        mesh: labMesh,
+        rawName: labMesh.name,
+        namePl: `Obrąbek stawowy łopatki${sideSuffixPl}`,
+        nameLt: 'Labrum glenoidale',
+        nameEn: 'Glenoid labrum',
+        structureId: 'labrum_glenoidale',
+        category: 'joint_ligament',
+        layerId: 'cartilage',
+        side,
+        anatomicalX: glenX,
+      });
+    }
+
+    // 7. Mięsień naprężacz powięzi szerokiej (Musculus tensor fasciae latae)
+    const hipBox = map.get('hip_bone');
+    if (vlBox) {
+      const latX = side === 'right' ? vlBox.min.x - 0.001 : vlBox.max.x + 0.001;
+      const botY = vlBox.max.y - 0.035;
+      const topY = hipBox ? (hipBox.min.y + hipBox.max.y) * 0.56 : vlBox.max.y + 0.075;
+      const frontZ = vlBox.max.z - 0.008;
+      const midZ = (vlBox.min.z + vlBox.max.z) * 0.5 + 0.008;
+      const tflPts = [
+        new THREE.Vector3(latX, botY, midZ),
+        new THREE.Vector3(latX + signX * 0.003, (botY + topY) * 0.5, (midZ + frontZ) * 0.5),
+        new THREE.Vector3(latX - signX * 0.006, topY, frontZ),
+      ];
+      const tflGeo = createSculptedFlatTendonGeometry(
+        tflPts,
+        [0.007, 0.013, 0.008],
+        [0.014, 0.022, 0.013],
+        16,
+        12,
+      );
+      applyMuscleMyotendinousVertexColors(tflGeo, 'Tensor fasciae latae muscle', 0);
+      const tflMesh = new THREE.Mesh(tflGeo, createMuscleVertexColorMaterial());
+      tflMesh.name = `Tensor fasciae latae muscle.${side === 'right' ? 'r' : 'l'}`;
+      results.push({
+        mesh: tflMesh,
+        rawName: tflMesh.name,
+        namePl: `Mięsień naprężacz powięzi szerokiej${sideSuffixPl}`,
+        nameLt: 'Musculus tensor fasciae latae',
+        nameEn: 'Tensor fasciae latae muscle',
+        structureId: 'm_tensor_fasciae_latae',
+        category: 'muscle',
+        layerId: 'muscle',
+        side,
+        anatomicalX: latX,
+      });
+    }
+
+    // 8. Rozcięgno dłoniowe (Aponeurosis palmaris)
+    const mcBox = map.get('metacarpal');
+    if (mcBox) {
+      const mcX = (mcBox.min.x + mcBox.max.x) * 0.5;
+      const topY = mcBox.max.y - 0.004;
+      const botY = mcBox.min.y + 0.006;
+      const palmZ = mcBox.max.z + 0.003;
+      const apPts = [
+        new THREE.Vector3(mcX, topY, palmZ),
+        new THREE.Vector3(mcX, (topY + botY) * 0.5, palmZ + 0.001),
+        new THREE.Vector3(mcX, botY, palmZ),
+      ];
+      const apGeo = createSculptedFlatTendonGeometry(
+        apPts,
+        [0.007, 0.014, 0.021],
+        [0.0022, 0.0025, 0.0022],
+        12,
+        10,
+      );
+      const apMesh = new THREE.Mesh(
+        apGeo,
+        createMaterialForLayer('tendon', 'Palmar aponeurosis')!,
+      );
+      apMesh.name = `Palmar aponeurosis.${side === 'right' ? 'r' : 'l'}`;
+      results.push({
+        mesh: apMesh,
+        rawName: apMesh.name,
+        namePl: `Rozcięgno dłoniowe${sideSuffixPl}`,
+        nameLt: 'Aponeurosis palmaris',
+        nameEn: 'Palmar aponeurosis',
+        structureId: 'aponeurosis_palmaris',
+        category: 'tendon',
+        layerId: 'tendon',
+        side,
+        anatomicalX: mcX,
+      });
+    }
+
+    // 9. Rozcięgno podeszwowe (Aponeurosis plantaris)
+    const mtBox = map.get('metatarsal');
+    if (calcBox && mtBox) {
+      const heelX = (calcBox.min.x + calcBox.max.x) * 0.5;
+      const heelY = calcBox.min.y + 0.005;
+      const heelZ = calcBox.min.z + 0.015;
+      const foreX = (mtBox.min.x + mtBox.max.x) * 0.5;
+      const foreY = mtBox.min.y + 0.004;
+      const foreZ = mtBox.max.z - 0.012;
+      const plPts = [
+        new THREE.Vector3(heelX, heelY, heelZ),
+        new THREE.Vector3((heelX + foreX) * 0.5, (heelY + foreY) * 0.5 + 0.004, (heelZ + foreZ) * 0.5),
+        new THREE.Vector3(foreX, foreY, foreZ),
+      ];
+      const plGeo = createSculptedFlatTendonGeometry(
+        plPts,
+        [0.009, 0.015, 0.023],
+        [0.0028, 0.003, 0.0025],
+        14,
+        10,
+      );
+      const plMesh = new THREE.Mesh(
+        plGeo,
+        createMaterialForLayer('tendon', 'Plantar aponeurosis')!,
+      );
+      plMesh.name = `Plantar aponeurosis.${side === 'right' ? 'r' : 'l'}`;
+      results.push({
+        mesh: plMesh,
+        rawName: plMesh.name,
+        namePl: `Rozcięgno podeszwowe${sideSuffixPl}`,
+        nameLt: 'Aponeurosis plantaris',
+        nameEn: 'Plantar aponeurosis',
+        structureId: 'aponeurosis_plantaris',
+        category: 'tendon',
+        layerId: 'tendon',
+        side,
+        anatomicalX: (heelX + foreX) * 0.5,
       });
     }
   }

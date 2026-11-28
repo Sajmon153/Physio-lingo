@@ -60,10 +60,12 @@ import {
   applyAnswerOutcome,
   buildHeartRecoveryTasks,
   buildLessonTasks,
+  completeLearnLessonProgress,
   completeLessonProgress,
   getAllLessonsOrdered,
   getNextUnlockedLessonTitle,
   loadProgress,
+  markStructureLearnedProgress,
   restoreHeartsProgress,
   saveProgress,
 } from './utils/gameLogic';
@@ -392,6 +394,17 @@ export default function App() {
     }));
   }, []);
 
+  const handleMarkStructureLearned = useCallback((structureId: string, xpGain = 5) => {
+    setProgress((prev) => markStructureLearnedProgress(prev, structureId, xpGain));
+  }, []);
+
+  const handleCompleteLearnLesson = useCallback(
+    (lessonId: string, structureIds: string[], bonusXp = 25) => {
+      setProgress((prev) => completeLearnLessonProgress(prev, lessonId, structureIds, bonusXp));
+    },
+    [],
+  );
+
   const handleStartLesson = (lesson: LessonNode) => {
     if (progress.studyMode !== 'free' && progress.hearts <= 0) {
       setShowHeartsModal(true);
@@ -709,6 +722,8 @@ export default function App() {
                 }}
                 onInspectStructureIn3D={handleOpenStructureIn3D}
                 onStartMistakeReview={handleStartMistakeReview}
+                onMarkStructureLearned={handleMarkStructureLearned}
+                onCompleteLearnLesson={handleCompleteLearnLesson}
               />
             )}
 

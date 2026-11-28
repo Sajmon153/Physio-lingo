@@ -33,10 +33,20 @@ import {
   ClinicalNerveHighlight,
   ClinicalTestHighlightState,
   DermatomeHighlightState,
+  IsolatedStudyTarget,
   MuscleGroupingMode,
   RegionId,
   StructureCategory,
+  StructureIsolationContextMode,
 } from '../types/anatomy';
+import {
+  doesMeshMatchIsolatedStructure,
+  isBoneMeshInJointContext,
+  LANDMARK_PARENT_BONE_MAP,
+  resolvePreferredIsolationSide,
+  shouldShowMeshInIsolatedStudy,
+  type IsolatableMeshInfo,
+} from '../three/jointBoneIsolationMap';
 import {
   buildProceduralAnatomyModel,
   type SelectableMeshMeta,
@@ -159,6 +169,8 @@ const TORSO_STRUCTURES_IDS = new Set([
   'lig_longitudinale_anterius',
   'lig_flavum',
   'lig_sacrotuberale',
+  'sacrum',
+  'articulatio_sacroiliaca',
   'bursa_iliopectinea',
   'skin_thorax_abdomen',
   'skin_back_lumbar',
@@ -168,6 +180,7 @@ const LOWER_LIMB_STRUCTURES_IDS = new Set([
   'm_gluteus_maximus',
   'm_gluteus_medius',
   'm_gluteus_minimus',
+  'm_tensor_fasciae_latae',
   'm_piriformis',
   'm_adductor_longus',
   'm_adductor_magnus',
@@ -229,11 +242,14 @@ export function resolveBestRegionalKeyForStructure(
 ): RegionalModelKey {
   if (structureId) {
     const isLeft = /_left|_l\b|lewa|lewy/i.test(structureId);
-    if (structureId === 'atlas_c1' || structureId === 'axis_c2' || structureId === 'vertebra_c7' || structureId === 'vertebra_c5') {
+    if (
+      structureId === 'atlas_c1' ||
+      structureId === 'axis_c2' ||
+      structureId === 'vertebra_c7' ||
+      structureId === 'vertebra_c5' ||
+      structureId === 'n_phrenicus'
+    ) {
       return 'head_neck';
-    }
-    if (structureId === 'm_tensor_fasciae_latae') {
-      return 'full_body';
     }
     if (TORSO_STRUCTURES_IDS.has(structureId)) {
       return 'torso';
@@ -350,6 +366,8 @@ export interface AnatomyViewport3DProps {
   onClearClinicalTestHighlight?: () => void;
   biomechanicsHighlight?: BiomechanicsHighlightState | null;
   onClearBiomechanicsHighlight?: () => void;
+  isolatedStudyTarget?: IsolatedStudyTarget | null;
+  onChangeIsolationContextMode?: (mode: StructureIsolationContextMode) => void;
   showMuscleGroupingToggle?: boolean;
   showClippingControl?: boolean;
   exploded?: boolean;
@@ -406,6 +424,8 @@ export const AnatomyViewport3D = React.forwardRef<
       onClearClinicalTestHighlight,
       biomechanicsHighlight = null,
       onClearBiomechanicsHighlight,
+      isolatedStudyTarget = null,
+      onChangeIsolationContextMode,
       showMuscleGroupingToggle,
       showClippingControl,
       exploded: explodedProp,
@@ -448,6 +468,23 @@ export const AnatomyViewport3D = React.forwardRef<
     const biomechanicsHighlightRef = useRef<BiomechanicsHighlightState | null>(biomechanicsHighlight);
     biomechanicsHighlightRef.current = biomechanicsHighlight;
     const biomechanicsGuideGroupRef = useRef<THREE.Group | null>(null);
+    const [internalIsoContextMode, setInternalIsoContextMode] =
+      useState<StructureIsolationContextMode>('joint_bones');
+    useEffect(() => {
+      if (isolatedStudyTarget?.contextMode) {
+        setInternalIsoContextMode(isolatedStudyTarget.contextMode);
+      }
+    }, [isolatedStudyTarget?.contextMode]);
+    const effectiveIsolatedTarget: IsolatedStudyTarget | null = isolatedStudyTarget
+      ? {
+          ...isolatedStudyTarget,
+          contextMode: onChangeIsolationContextMode
+            ? isolatedStudyTarget.contextMode
+            : internalIsoContextMode,
+        }
+      : null;
+    const isolatedStudyTargetRef = useRef<IsolatedStudyTarget | null>(effectiveIsolatedTarget);
+    isolatedStudyTargetRef.current = effectiveIsolatedTarget;
 
     const canToggleMuscleGrouping = showMuscleGroupingToggle ?? enableExtendedLayers;
     const canUseClipping = showClippingControl ?? enableExtendedLayers;
@@ -665,14 +702,230 @@ export const AnatomyViewport3D = React.forwardRef<
       m_tensor_fasciae_latae: 'pelvis_asis_r',
     };
 
+    const POSTERIOR_VIEW_STRUCTURES = new Set([
+      'scapula',
+      'spina_scapulae',
+      'fossa_supraspinata',
+      'fossa_infraspinata',
+      'm_supraspinatus',
+      'm_infraspinatus',
+      'm_teres_minor',
+      'm_teres_major',
+      'm_trapezius',
+      'm_latissimus_dorsi',
+      'm_rhomboideus_major',
+      'm_rhomboideus_minor',
+      'm_levator_scapulae',
+      'm_triceps_brachii',
+      'm_anconeus',
+      'olecranon',
+      'bursa_olecrani',
+      'm_erector_spinae',
+      'm_quadratus_lumborum',
+      'lig_flavum',
+      'lig_sacrotuberale',
+      'sacrum',
+      'articulatio_sacroiliaca',
+      'vertebra_c7',
+      'crista_iliaca',
+      'tuber_ischiadicum',
+      'lig_ischiofemorale',
+      'm_gluteus_maximus',
+      'm_gluteus_medius',
+      'm_gluteus_minimus',
+      'm_piriformis',
+      'm_biceps_femoris',
+      'm_semitendinosus',
+      'm_semimembranosus',
+      'm_popliteus',
+      'm_gastrocnemius',
+      'm_soleus',
+      'm_tibialis_posterior',
+      'achilles_tendon',
+      'bursa_calcanea',
+      'calcaneus',
+      'pcl',
+      'n_ischiadicus',
+      'n_tibialis',
+      'n_axillaris',
+      'n_radialis',
+      'a_poplitea',
+      'v_poplitea',
+      'v_saphena_parva',
+      'skin_back_lumbar',
+      'skin_gluteal_thigh',
+    ]);
+
+    const LATERAL_VIEW_STRUCTURES = new Set([
+      'acromion',
+      'cavitas_glenoidalis',
+      'labrum_glenoidale',
+      'bursa_subacromialis',
+      'm_deltoideus',
+      'epicondylus_lateralis_humeri',
+      'm_brachioradialis',
+      'm_extensor_carpi_radialis_longus',
+      'm_extensor_carpi_radialis_brevis',
+      'm_extensor_digitorum',
+      'm_extensor_carpi_ulnaris',
+      'trochanter_major',
+      'bursa_trochanterica',
+      'm_tensor_fasciae_latae',
+      'tractus_iliotibialis',
+      'lcl',
+      'meniscus_lateralis',
+      'condylus_lateralis_femoris',
+      'epicondylus_lateralis_femoris',
+      'condylus_lateralis_tibiae',
+      'tuberculum_gerdy',
+      'fibula_head',
+      'fibula',
+      'malleolus_lateralis',
+      'm_peroneus_longus',
+      'm_fibularis_brevis',
+      'tendon_fibularis_sheath',
+      'lig_talofibulare_anterius',
+      'n_fibularis_communis',
+    ]);
+
+    const MEDIAL_VIEW_STRUCTURES = new Set([
+      'epicondylus_medialis',
+      'n_ulnaris',
+      'm_gracilis',
+      'm_sartorius',
+      'm_adductor_longus',
+      'm_adductor_magnus',
+      'pes_anserinus',
+      'bursa_anserina',
+      'mcl',
+      'meniscus_medialis',
+      'condylus_medialis_femoris',
+      'condylus_medialis_tibiae',
+      'malleolus_medialis',
+      'lig_deltoideum_ankle',
+      'tendon_tibialis_posterior_sheath',
+      'v_saphena_magna',
+    ]);
+
+    const toIsolatableMeshInfo = (mesh: THREE.Mesh): IsolatableMeshInfo => {
+      const ud = mesh.userData;
+      const tissueType = (ud.tissueType as string) || 'other';
+      const layerId =
+        (ud.layerId as AnatomicalLayerId | undefined) ??
+        (tissueType === 'muscle' ? 'muscle' : 'bone');
+      return {
+        id: (ud.id as string) || mesh.name,
+        structureId: ud.structureId as string | undefined,
+        rawName: (ud.rawName as string) || mesh.name,
+        namePl: (ud.namePl as string) || '',
+        layerId,
+        category: ud.category as StructureCategory | undefined,
+        anatomicalSide: ud.anatomicalSide as 'left' | 'right' | undefined,
+      };
+    };
+
+    const focusIsolatedStudyTarget = (isoTarget: IsolatedStudyTarget): boolean => {
+      const refs = sceneRefs.current;
+      if (refs.interactables.length === 0) return false;
+      const preferredSide = resolvePreferredIsolationSide(isoTarget.structureId, isoTarget.preferredSide);
+
+      // Case 1: Specific bony landmark mapped via LANDMARK_PARENT_BONE_MAP
+      if (LANDMARK_PARENT_BONE_MAP[isoTarget.structureId]) {
+        const fallbackLmId = STRUCTURE_FALLBACK_LANDMARK[isoTarget.structureId];
+        const zonePos =
+          getBoneZoneWorldPosition(refs.interactables, isoTarget.structureId) ??
+          (fallbackLmId ? getBoneZoneWorldPosition(refs.interactables, fallbackLmId) : null);
+        if (zonePos) {
+          setBoneZoneMode('landmarks');
+          boneZoneModeRef.current = 'landmarks';
+          setSelectedHotspot(zonePos.landmark);
+          selectedHotspotRef.current = zonePos.landmark;
+          refs.selectedId = (zonePos.mesh.userData.id as string) || null;
+          applyVisualHighlights();
+          refs.focusHotspot?.(zonePos.landmark, true);
+          refs.renderNow();
+          refs.requestRender();
+          return true;
+        }
+      }
+
+      // Case 2: Mesh structure (muscle, ligament, joint capsule, cartilage, bursa, tendon, nerve, vessel, organ, bone)
+      const targetMeshes = refs.interactables.filter(
+        (m) =>
+          m.visible &&
+          doesMeshMatchIsolatedStructure(toIsolatableMeshInfo(m), isoTarget.structureId, preferredSide),
+      );
+      if (targetMeshes.length === 0) {
+        return false;
+      }
+
+      const primaryMesh =
+        targetMeshes.find((m) => m.userData.structureId === isoTarget.structureId) ?? targetMeshes[0];
+      const primaryId = (primaryMesh.userData.id as string) || null;
+      const isMuscle =
+        primaryMesh.userData.layerId === 'muscle' || primaryMesh.userData.category === 'muscle';
+
+      setSelectedHotspot(null);
+      selectedHotspotRef.current = null;
+      refs.selectedId = primaryId;
+      if (isMuscle) {
+        setBoneZoneMode('attachments');
+        boneZoneModeRef.current = 'attachments';
+      }
+
+      const box = new THREE.Box3();
+      for (const tm of targetMeshes) {
+        tm.updateWorldMatrix(true, false);
+        box.expandByObject(tm);
+      }
+      if (!box.isEmpty() && refs.camera && refs.controls) {
+        const center = box.getCenter(new THREE.Vector3());
+        const size = box.getSize(new THREE.Vector3());
+        const minRadius =
+          isoTarget.contextMode === 'solo_only'
+            ? 0.065
+            : isoTarget.contextMode === 'joint_bones'
+              ? 0.115
+              : 0.16;
+        const radius = Math.max(size.length() * 0.5, minRadius);
+
+        let viewDir: THREE.Vector3;
+        const sid = isoTarget.structureId;
+        if (POSTERIOR_VIEW_STRUCTURES.has(sid)) {
+          viewDir = new THREE.Vector3(-0.24, 0.14, -0.96).normalize();
+        } else if (LATERAL_VIEW_STRUCTURES.has(sid)) {
+          viewDir = new THREE.Vector3(-0.74, 0.14, 0.65).normalize();
+        } else if (MEDIAL_VIEW_STRUCTURES.has(sid)) {
+          viewDir = new THREE.Vector3(0.68, 0.14, 0.72).normalize();
+        } else {
+          viewDir = new THREE.Vector3(-0.22, 0.14, 0.96).normalize();
+        }
+
+        const fovRad = THREE.MathUtils.degToRad(refs.camera.fov / 2);
+        const aspect = Math.max(refs.camera.aspect, 0.35);
+        const rawDist = (radius / Math.sin(fovRad)) * (aspect < 1 ? 1 / aspect : 1) * 1.48;
+        const dist = THREE.MathUtils.clamp(
+          rawDist,
+          Math.max(refs.controls.minDistance * 2, 0.28),
+          refs.controls.maxDistance * 0.85,
+        );
+
+        refs.controls.target.copy(center);
+        refs.camera.position.copy(center.clone().add(viewDir.multiplyScalar(dist)));
+        refs.controls.update();
+      }
+
+      applyVisualHighlights();
+      refs.renderNow();
+      refs.requestRender();
+      return true;
+    };
+
     const selectAndFocusTargetInternal = (target: ViewportSelectTarget): boolean => {
       const refs = sceneRefs.current;
-      // 1. Direct landmark target
-      const desiredLandmarkId =
-        target.landmarkId ??
-        (target.structureId ? STRUCTURE_FALLBACK_LANDMARK[target.structureId] : undefined);
-      if (desiredLandmarkId) {
-        const zonePos = getBoneZoneWorldPosition(refs.interactables, desiredLandmarkId);
+      // 1. Explicit direct landmarkId target
+      if (target.landmarkId) {
+        const zonePos = getBoneZoneWorldPosition(refs.interactables, target.landmarkId);
         if (zonePos) {
           setXrayMode(false);
           setIsolatedMusclePartId(null);
@@ -697,12 +950,26 @@ export const AnatomyViewport3D = React.forwardRef<
         }
       }
 
-      // 2. Landmark matched by structureId (ONLY if no real 3D mesh exists for that structureId!)
-      if (
-        target.structureId &&
-        !refs.interactables.some((m) => m.userData.structureId === target.structureId)
-      ) {
-        const zoneByStructure = getBoneZoneWorldPosition(refs.interactables, target.structureId);
+      // 2. Mesh target by partId or structureId (preferring right-side mesh when bilateral)
+      let hitMesh: THREE.Mesh | undefined;
+      if (target.partId) {
+        hitMesh = refs.interactables.find((m) => m.userData.id === target.partId);
+      }
+      if (!hitMesh && target.structureId && !LANDMARK_PARENT_BONE_MAP[target.structureId]) {
+        const preferredSide = resolvePreferredIsolationSide(target.structureId, 'right');
+        const candidates = refs.interactables.filter((m) =>
+          doesMeshMatchIsolatedStructure(toIsolatableMeshInfo(m), target.structureId!, preferredSide),
+        );
+        hitMesh =
+          candidates.find((m) => m.userData.structureId === target.structureId) ?? candidates[0];
+      }
+
+      // 3. Landmark matched by structureId or fallback landmark when no standalone 3D mesh exists
+      if (!hitMesh && target.structureId && !overlaysLoadingRef.current) {
+        const fallbackLmId = STRUCTURE_FALLBACK_LANDMARK[target.structureId];
+        const zoneByStructure =
+          getBoneZoneWorldPosition(refs.interactables, target.structureId) ??
+          (fallbackLmId ? getBoneZoneWorldPosition(refs.interactables, fallbackLmId) : null);
         if (zoneByStructure) {
           setXrayMode(false);
           setIsolatedMusclePartId(null);
@@ -725,21 +992,6 @@ export const AnatomyViewport3D = React.forwardRef<
           refs.focusHotspot?.(zoneByStructure.landmark, true);
           return true;
         }
-      }
-
-      // 3. Mesh target by partId or structureId (preferring right-side mesh when bilateral)
-      let hitMesh: THREE.Mesh | undefined;
-      if (target.partId) {
-        hitMesh = refs.interactables.find((m) => m.userData.id === target.partId);
-      }
-      if (!hitMesh && target.structureId) {
-        const candidates = refs.interactables.filter(
-          (m) => m.userData.structureId === target.structureId,
-        );
-        hitMesh =
-          candidates.find((m) =>
-            ((m.userData.namePl as string) || '').toLowerCase().includes('strona prawa'),
-          ) ?? candidates[0];
       }
 
       if (!hitMesh) {
@@ -1020,7 +1272,12 @@ export const AnatomyViewport3D = React.forwardRef<
         const hiddenManually = hiddenSet.has(id);
 
         let hiddenByLayer = false;
-        if (activeDermHlt) {
+        if (effectiveIsolatedTarget) {
+          hiddenByLayer = !shouldShowMeshInIsolatedStudy(
+            toIsolatableMeshInfo(mesh),
+            effectiveIsolatedTarget,
+          );
+        } else if (activeDermHlt) {
           if (activeDermHlt.mode === 'dermatome') {
             hiddenByLayer = layerId !== 'skin' && layerId !== 'bone' && layerId !== 'cartilage';
           } else if (activeDermHlt.mode === 'myotome') {
@@ -1065,15 +1322,40 @@ export const AnatomyViewport3D = React.forwardRef<
 
         mesh.visible = !hiddenManually && !hiddenByLayer;
       }
+      if (
+        effectiveIsolatedTarget &&
+        refs.interactables.length > 0 &&
+        refs.interactables.every((m) => !m.visible)
+      ) {
+        const prefSide = resolvePreferredIsolationSide(
+          effectiveIsolatedTarget.structureId,
+          effectiveIsolatedTarget.preferredSide,
+        );
+        for (const mesh of refs.interactables) {
+          if (
+            isBoneMeshInJointContext(
+              toIsolatableMeshInfo(mesh),
+              effectiveIsolatedTarget.structureId,
+              prefSide,
+            )
+          ) {
+            mesh.visible = true;
+          }
+        }
+      }
       if (selectedHotspot) {
         const foundZone = getBoneZoneWorldPosition(refs.interactables, selectedHotspot.id);
         if (foundZone && !foundZone.mesh.visible) {
           setSelectedHotspot(null);
         }
       }
-      applyVisualHighlights();
-      refs.renderNow();
-      refs.requestRender();
+      if (effectiveIsolatedTarget) {
+        focusIsolatedStudyTarget(effectiveIsolatedTarget);
+      } else {
+        applyVisualHighlights();
+        refs.renderNow();
+        refs.requestRender();
+      }
     }, [
       layerFilter,
       visibleLayers,
@@ -1084,6 +1366,9 @@ export const AnatomyViewport3D = React.forwardRef<
       dermatomeHighlight,
       clinicalTestHighlight,
       biomechanicsHighlight,
+      effectiveIsolatedTarget?.structureId,
+      effectiveIsolatedTarget?.contextMode,
+      effectiveIsolatedTarget?.preferredSide,
     ]);
 
     // Apply WebGL 3D Clipping Plane whenever axis/depth/inverted changes
@@ -2574,6 +2859,11 @@ export const AnatomyViewport3D = React.forwardRef<
       };
 
       const applyCurrentVisibilityToMesh = (mesh: THREE.Mesh) => {
+        const activeIso = isolatedStudyTargetRef.current;
+        if (activeIso) {
+          mesh.visible = shouldShowMeshInIsolatedStudy(toIsolatableMeshInfo(mesh), activeIso);
+          return;
+        }
         const lid = (mesh.userData.layerId as AnatomicalLayerId | undefined) ?? 'bone';
         const activeDerm = dermatomeHighlightRef.current;
         const activeTest = clinicalTestHighlightRef.current;
@@ -2988,13 +3278,20 @@ export const AnatomyViewport3D = React.forwardRef<
       onLandmarksLoadedRef.current?.(mountedLandmarks);
       onSelectPartRef.current(null);
       frameCameraForModel(wrapper, isFullBody ? 'full_body' : 'custom');
+      if (isolatedStudyTargetRef.current) {
+        focusIsolatedStudyTarget(isolatedStudyTargetRef.current);
+      }
       onLoadedRef.current?.();
       renderer.render(scene, camera);
       onComplete?.();
       requestRender();
 
       // Stream additive Z-Anatomy overlay layers (ligaments, arteries, veins, nerves, organs, skin)
-      if (allowOverlayLayers && enableExtendedLayersRef.current && loadToken !== undefined) {
+      if (
+        allowOverlayLayers &&
+        (enableExtendedLayersRef.current || Boolean(isolatedStudyTargetRef.current)) &&
+        loadToken !== undefined
+      ) {
         const regKey: RegionalModelKey =
           overlayRegionKey ?? (isFullBody ? 'full_body' : resolveBestRegionalKeyForStructure(undefined, refs.region));
         overlaysLoadingRef.current = true;
@@ -3027,13 +3324,21 @@ export const AnatomyViewport3D = React.forwardRef<
               setPartLabelsById({ ...labels });
               setLayerMeshCounts({ ...counts });
               onPartsLoadedRef.current?.([...metas]);
-              applyVisualHighlights();
-              const pending = pendingOverlayTargetRef.current;
-              if (pending) {
-                pendingOverlayTargetRef.current = null;
-                selectAndFocusTargetInternal(pending);
+              if (isolatedStudyTargetRef.current) {
+                const activeIso = isolatedStudyTargetRef.current;
+                for (const m of refs.interactables) {
+                  m.visible = shouldShowMeshInIsolatedStudy(toIsolatableMeshInfo(m), activeIso);
+                }
+                focusIsolatedStudyTarget(activeIso);
+              } else {
+                applyVisualHighlights();
+                const pending = pendingOverlayTargetRef.current;
+                if (pending) {
+                  pendingOverlayTargetRef.current = null;
+                  selectAndFocusTargetInternal(pending);
+                }
+                applyVisualHighlights();
               }
-              applyVisualHighlights();
               applyClipping();
               renderNow();
               requestRender();
@@ -3640,7 +3945,12 @@ export const AnatomyViewport3D = React.forwardRef<
     controls.update();
   }, [touchNavMode]);
 
-  // Load regional GLB or full_body on initial mount and whenever region/modelUrl/highlightedStructureId changes
+  const effectiveStructureForUrl =
+    effectiveIsolatedTarget?.structureId ?? highlightedStructureId ?? undefined;
+  const computedTargetUrl =
+    modelUrl || resolveRegionalModelPath(region, effectiveStructureForUrl);
+
+  // Load regional GLB or full_body on initial mount and whenever region or computedTargetUrl changes
   useEffect(() => {
     if (!sceneRefs.current.renderer) return;
     sceneRefs.current.region = region;
@@ -3655,9 +3965,7 @@ export const AnatomyViewport3D = React.forwardRef<
     setCustomModelName(null);
     setFallbackNotice(null);
 
-    const targetUrl =
-      modelUrl ||
-      resolveRegionalModelPath(region, highlightedStructureId ?? undefined);
+    const targetUrl = computedTargetUrl;
     const fallbackRegion: RegionId =
       region === 'knee' ||
       region === 'lower_limb' ||
@@ -3674,7 +3982,7 @@ export const AnatomyViewport3D = React.forwardRef<
 
     sceneRefs.current.loadGlbFromUrl(targetUrl, label, fallbackRegion);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [region, modelUrl, highlightedStructureId]);
+  }, [region, computedTargetUrl]);
 
   const activeLayerCount = ANATOMY_LAYERS_META.filter(
     (l) => (layerMeshCounts[l.id] ?? 0) > 0 && visibleLayers[l.id],
@@ -3708,7 +4016,52 @@ export const AnatomyViewport3D = React.forwardRef<
         </div>
 
         <div className="flex w-full flex-nowrap items-center gap-1.5 overflow-x-auto no-scrollbar pb-0.5 sm:w-auto sm:flex-wrap sm:overflow-visible sm:pb-0">
-          {!customModelName && (
+          {effectiveIsolatedTarget && (
+            <div
+              data-testid="isolation-mode-bar"
+              className="flex shrink-0 items-center rounded-xl border border-emerald-600/40 bg-emerald-50/90 p-0.5 dark:border-emerald-700/60 dark:bg-emerald-950/50"
+            >
+              {(
+                [
+                  {
+                    id: 'joint_bones' as const,
+                    label: 'Staw + struktura',
+                    title: 'Widoczna tylko badana struktura oraz tylko kości tworzące dany staw',
+                  },
+                  {
+                    id: 'solo_only' as const,
+                    label: 'Tylko sama struktura',
+                    title: 'Widoczna w 100% wyłącznie pojedyncza struktura bez otaczających kości',
+                  },
+                  {
+                    id: 'full_skeleton' as const,
+                    label: 'Pełny szkielet',
+                    title: 'Widoczna badana struktura na tle pełnego szkieletu regionu',
+                  },
+                ]
+              ).map((opt) => (
+                <button
+                  key={opt.id}
+                  type="button"
+                  data-testid={`isolation-mode-${opt.id}`}
+                  title={opt.title}
+                  onClick={() => {
+                    setInternalIsoContextMode(opt.id);
+                    onChangeIsolationContextMode?.(opt.id);
+                  }}
+                  className={`whitespace-nowrap rounded-lg px-2 py-0.5 text-[11px] font-extrabold transition ${
+                    effectiveIsolatedTarget.contextMode === opt.id
+                      ? 'bg-emerald-600 text-white shadow-sm'
+                      : 'text-emerald-950 hover:bg-emerald-100/80 dark:text-emerald-200 dark:hover:bg-emerald-900/50'
+                  }`}
+                >
+                  {opt.label}
+                </button>
+              ))}
+            </div>
+          )}
+
+          {!customModelName && !effectiveIsolatedTarget && (
             <div className="flex shrink-0 items-center rounded-xl border border-[#c2d8ca] bg-white p-0.5 dark:border-[#294737] dark:bg-[#182b21]">
               {(
                 [

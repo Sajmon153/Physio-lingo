@@ -38,6 +38,17 @@ export type DeviceViewMode = 'auto' | 'phone' | 'ipad' | 'desktop';
 
 export type MuscleGroupingMode = 'whole' | 'parts';
 
+export type StructureIsolationContextMode = 'joint_bones' | 'solo_only' | 'full_skeleton';
+
+export interface IsolatedStudyTarget {
+  structureId: string;
+  landmarkId?: string;
+  contextMode: StructureIsolationContextMode;
+  preferredSide?: 'right' | 'left';
+  /** Optional list of structureIds to show together during a 3D micro-check quiz step */
+  allowedStructureIds?: string[];
+}
+
 export type ClippingPlaneAxis = 'off' | 'axial' | 'sagittal' | 'coronal';
 
 export interface ClippingPlaneState {
@@ -277,6 +288,8 @@ export interface UserProgress {
   srsProgress?: Record<string, SrsCardState>;
   pinExamHistory?: PinExamHistoryEntry[];
   patientCaseHistory?: PatientCaseHistoryEntry[];
+  learnedStructureIds?: string[];
+  completedLearnLessonIds?: string[];
 }
 
 export interface LessonSummaryResult {

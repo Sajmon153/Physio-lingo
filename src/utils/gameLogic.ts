@@ -50,6 +50,8 @@ export function createInitialProgress(): UserProgress {
     srsProgress: {},
     pinExamHistory: [],
     patientCaseHistory: [],
+    learnedStructureIds: [],
+    completedLearnLessonIds: [],
   };
 }
 
@@ -131,6 +133,12 @@ export function sanitizeProgressObject(parsed: Partial<UserProgress>): UserProgr
     srsProgress,
     pinExamHistory,
     patientCaseHistory,
+    learnedStructureIds: Array.isArray(parsed.learnedStructureIds)
+      ? parsed.learnedStructureIds.filter((id): id is string => typeof id === 'string')
+      : [],
+    completedLearnLessonIds: Array.isArray(parsed.completedLearnLessonIds)
+      ? parsed.completedLearnLessonIds.filter((id): id is string => typeof id === 'string')
+      : [],
   };
 }
 
@@ -470,6 +478,58 @@ export function restoreHeartsProgress(
   return {
     ...progress,
     hearts: Math.min(progress.maxHearts, Math.max(progress.hearts, 0) + amount),
+  };
+}
+
+export function markStructureLearnedProgress(
+  progress: UserProgress,
+  structureId: string,
+  xpGain = 5,
+): UserProgress {
+  const learnedSet = new Set(progress.learnedStructureIds ?? []);
+  const isNew = !learnedSet.has(structureId);
+  learnedSet.add(structureId);
+  return {
+    ...progress,
+    xp: progress.xp + (isNew ? xpGain : Math.min(2, xpGain)),
+    learnedStructureIds: Array.from(learnedSet),
+  };
+}
+
+export function completeLearnLessonProgress(
+  progress: UserProgress,
+  lessonId: string,
+  structureIds: string[],
+  bonusXp = 25,
+  todayKey: string = new Date().toISOString().slice(0, 10),
+): UserProgress {
+  const learnedSet = new Set(progress.learnedStructureIds ?? []);
+  for (const sid of structureIds) learnedSet.add(sid);
+  const completedLearnSet = new Set(progress.completedLearnLessonIds ?? []);
+  const isFirstCompletion = !completedLearnSet.has(lessonId);
+  completedLearnSet.add(lessonId);
+
+  let nextStreak = progress.streak;
+  if (progress.lastStudyDate !== todayKey) {
+    if (!progress.lastStudyDate) {
+      nextStreak = Math.max(1, progress.streak + 1);
+    } else {
+      const prevDate = new Date(`${progress.lastStudyDate}T00:00:00`);
+      const currDate = new Date(`${todayKey}T00:00:00`);
+      const diffDays = Math.round(
+        (currDate.getTime() - prevDate.getTime()) / (1000 * 60 * 60 * 24),
+      );
+      nextStreak = diffDays === 1 ? progress.streak + 1 : 1;
+    }
+  }
+
+  return {
+    ...progress,
+    xp: progress.xp + (isFirstCompletion ? bonusXp : Math.round(bonusXp * 0.4)),
+    streak: nextStreak,
+    lastStudyDate: todayKey,
+    learnedStructureIds: Array.from(learnedSet),
+    completedLearnLessonIds: Array.from(completedLearnSet),
   };
 }
 

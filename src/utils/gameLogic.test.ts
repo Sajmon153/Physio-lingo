@@ -103,6 +103,7 @@ import {
   buildHeartRecoveryTasks,
   buildLessonTasks,
   calculateOsceGrade,
+  completeLearnLessonProgress,
   completeLessonProgress,
   createInitialProgress,
   exportProgressToJson,
@@ -112,10 +113,22 @@ import {
   getStructureDetailLabels,
   isClinicalOrKinesitherapyLesson,
   isTypingAnswerCorrect,
+  markStructureLearnedProgress,
   normalizeAnatomyAnswer,
   parseImportedProgress,
   restoreHeartsProgress,
 } from './gameLogic.ts';
+import {
+  buildLearnCurriculumSections,
+  buildLearnSessionSteps,
+  getAllLearnLessons,
+} from './learnModeLogic.ts';
+import {
+  doesMeshMatchIsolatedStructure,
+  isBoneMeshInJointContext,
+  shouldShowMeshInIsolatedStudy,
+  type IsolatableMeshInfo,
+} from '../three/jointBoneIsolationMap.ts';
 import {
   buildAndroidChromeIntentUrl,
   buildDirectInstallShareUrl,
@@ -2163,4 +2176,187 @@ test('Phase 14 (v8.0): 12 distinct tissue colors, myotendinous vertex shading, s
     }
   }
   assert.ok(totalMeshNodesChecked >= 2800, `Expected >=2800 GLB mesh nodes audited, got ${totalMeshNodesChecked}`);
+});
+
+test('Phase 15 (v9.0): Poznaj anatomię 3D inside Ścieżka nauki, single-structure + joint bone isolation, and 280-structure coverage', () => {
+  // 1. All 280 structures in ANATOMY_DB are covered in the Learn Mode curriculum inside Ścieżka nauki
+  const sections = buildLearnCurriculumSections();
+  assert.equal(sections.length, 11);
+  const allLearnLessons = getAllLearnLessons();
+  assert.ok(allLearnLessons.length >= 37);
+
+  const coveredIds = new Set<string>();
+  for (const lesson of allLearnLessons) {
+    for (const sid of lesson.structureIds) {
+      coveredIds.add(sid);
+    }
+  }
+  assert.equal(
+    coveredIds.size,
+    ANATOMY_DB.length,
+    `Expected all ${ANATOMY_DB.length} structures covered in Learn Mode, got ${coveredIds.size}`,
+  );
+
+  // 2. Interleaved Duolingo session steps (discover_3d + micro_check)
+  const shoulderJointSteps = buildLearnSessionSteps([
+    'articulatio_humeri',
+    'articulatio_ac',
+    'lig_coracoacromiale',
+    'labrum_glenoidale',
+  ]);
+  const discoverSteps = shoulderJointSteps.filter((s) => s.type === 'discover_3d');
+  const microChecks = shoulderJointSteps.filter((s) => s.type === 'micro_check');
+  assert.equal(discoverSteps.length, 4);
+  assert.equal(microChecks.length, 2);
+  assert.equal(shoulderJointSteps[0].type, 'discover_3d');
+  assert.equal(shoulderJointSteps[2].type, 'micro_check');
+  assert.equal(shoulderJointSteps[5].type, 'micro_check');
+
+  // 3. Single-Structure + Joint Bone 3D Isolation Engine (joint_bones vs solo_only vs full_skeleton)
+  const sampleMeshes: Record<string, IsolatableMeshInfo> = {
+    coracoacromialLig: {
+      id: 'synth_lig_coracoacromiale_right',
+      structureId: 'lig_coracoacromiale',
+      rawName: 'Coraco-acromial ligament.r',
+      namePl: 'Więzadło kruczo-barkowe (strona prawa)',
+      layerId: 'ligament',
+      category: 'ligament',
+      anatomicalSide: 'right',
+    },
+    acJoint: {
+      id: 'ov_lig_ac_r',
+      structureId: 'articulatio_ac',
+      rawName: 'Acromioclavicular ligament.r',
+      namePl: 'Więzadło barkowo-obojczykowe (strona prawa)',
+      layerId: 'ligament',
+      category: 'joint_ligament',
+      anatomicalSide: 'right',
+    },
+    deltoidMuscle: {
+      id: 'unified_m_deltoideus_right',
+      structureId: 'm_deltoideus',
+      rawName: 'Acromial part of deltoid muscle.r',
+      namePl: 'Mięsień naramienny (strona prawa)',
+      layerId: 'muscle',
+      category: 'muscle',
+      anatomicalSide: 'right',
+    },
+    scapulaBone: {
+      id: 'glb_scapula_r',
+      structureId: 'scapula',
+      rawName: 'Scapula.r',
+      namePl: 'Łopatka (strona prawa)',
+      layerId: 'bone',
+      category: 'bone',
+      anatomicalSide: 'right',
+    },
+    clavicleBone: {
+      id: 'glb_clavicle_r',
+      structureId: 'clavicula',
+      rawName: 'Clavicle.r',
+      namePl: 'Obojczyk (strona prawa)',
+      layerId: 'bone',
+      category: 'bone',
+      anatomicalSide: 'right',
+    },
+    humerusBone: {
+      id: 'glb_humerus_r',
+      structureId: 'humerus',
+      rawName: 'Humerus.r',
+      namePl: 'Kość ramienna (strona prawa)',
+      layerId: 'bone',
+      category: 'bone',
+      anatomicalSide: 'right',
+    },
+    radiusBone: {
+      id: 'glb_radius_r',
+      structureId: 'radius',
+      rawName: 'Radius.r',
+      namePl: 'Kość promieniowa (strona prawa)',
+      layerId: 'bone',
+      category: 'bone',
+      anatomicalSide: 'right',
+    },
+  };
+
+  // Mode A: 'joint_bones' (default) -> ONLY lig_coracoacromiale + ONLY shoulder joint bones (scapula, clavicle, humerus)
+  const jointBonesTarget = {
+    structureId: 'lig_coracoacromiale',
+    contextMode: 'joint_bones' as const,
+    preferredSide: 'right' as const,
+  };
+  assert.equal(shouldShowMeshInIsolatedStudy(sampleMeshes.coracoacromialLig, jointBonesTarget), true);
+  assert.equal(shouldShowMeshInIsolatedStudy(sampleMeshes.scapulaBone, jointBonesTarget), true);
+  assert.equal(shouldShowMeshInIsolatedStudy(sampleMeshes.clavicleBone, jointBonesTarget), true);
+  assert.equal(shouldShowMeshInIsolatedStudy(sampleMeshes.humerusBone, jointBonesTarget), true);
+  // Distal forearm bone (radius) and other muscles/ligaments MUST be hidden in shoulder joint_bones mode!
+  assert.equal(shouldShowMeshInIsolatedStudy(sampleMeshes.radiusBone, jointBonesTarget), false);
+  assert.equal(shouldShowMeshInIsolatedStudy(sampleMeshes.acJoint, jointBonesTarget), false);
+  assert.equal(shouldShowMeshInIsolatedStudy(sampleMeshes.deltoidMuscle, jointBonesTarget), false);
+
+  // Mode B: 'solo_only' -> 100% ONLY lig_coracoacromiale (all bones hidden)
+  const soloTarget = {
+    structureId: 'lig_coracoacromiale',
+    contextMode: 'solo_only' as const,
+    preferredSide: 'right' as const,
+  };
+  assert.equal(shouldShowMeshInIsolatedStudy(sampleMeshes.coracoacromialLig, soloTarget), true);
+  assert.equal(shouldShowMeshInIsolatedStudy(sampleMeshes.scapulaBone, soloTarget), false);
+  assert.equal(shouldShowMeshInIsolatedStudy(sampleMeshes.humerusBone, soloTarget), false);
+  assert.equal(shouldShowMeshInIsolatedStudy(sampleMeshes.deltoidMuscle, soloTarget), false);
+
+  // Mode C: 'full_skeleton' -> lig_coracoacromiale + all regional bones (including radius), other soft tissues hidden
+  const fullSkeletonTarget = {
+    structureId: 'lig_coracoacromiale',
+    contextMode: 'full_skeleton' as const,
+    preferredSide: 'right' as const,
+  };
+  assert.equal(shouldShowMeshInIsolatedStudy(sampleMeshes.coracoacromialLig, fullSkeletonTarget), true);
+  assert.equal(shouldShowMeshInIsolatedStudy(sampleMeshes.scapulaBone, fullSkeletonTarget), true);
+  assert.equal(shouldShowMeshInIsolatedStudy(sampleMeshes.radiusBone, fullSkeletonTarget), true);
+  assert.equal(shouldShowMeshInIsolatedStudy(sampleMeshes.deltoidMuscle, fullSkeletonTarget), false);
+
+  // 4. Synthesized 3D shoulder ligaments/labrum, TFL & aponeuroses
+  const mockBody = new THREE.Group();
+  const addBox = (name: string, x: number, y: number, z: number, sx: number, sy: number, sz: number) => {
+    const g = new THREE.BoxGeometry(sx, sy, sz);
+    g.translate(x, y, z);
+    const m = new THREE.Mesh(g);
+    m.name = name;
+    mockBody.add(m);
+  };
+  addBox('Scapula.r', -0.14, 1.35, -0.08, 0.09, 0.14, 0.06);
+  addBox('Humerus.r', -0.19, 1.22, -0.02, 0.05, 0.28, 0.05);
+  addBox('Third metacarpal bone.r', -0.22, 0.78, 0.04, 0.03, 0.06, 0.02);
+  addBox('Hip bone.r', -0.1, 0.92, 0.01, 0.11, 0.18, 0.12);
+  addBox('Vastus lateralis muscle.r', -0.12, 0.64, 0.01, 0.06, 0.28, 0.06);
+  addBox('Calcaneus.r', -0.09, 0.03, -0.04, 0.04, 0.04, 0.07);
+  addBox('Second metatarsal bone.r', -0.09, 0.02, 0.08, 0.03, 0.02, 0.06);
+  mockBody.updateMatrixWorld(true);
+
+  const synthSpecs = buildSynthesizedAnatomicalTendons(mockBody);
+  const synthStructureIds = new Set(synthSpecs.map((s) => s.structureId));
+  assert.equal(synthStructureIds.has('lig_coracoacromiale'), true);
+  assert.equal(synthStructureIds.has('labrum_glenoidale'), true);
+  assert.equal(synthStructureIds.has('m_tensor_fasciae_latae'), true);
+  assert.equal(synthStructureIds.has('aponeurosis_palmaris'), true);
+  assert.equal(synthStructureIds.has('aponeurosis_plantaris'), true);
+
+  // 5. Progress tracking for learned structures and completed 3D Learn lessons
+  let prog = createInitialProgress();
+  prog = markStructureLearnedProgress(prog, 'lig_coracoacromiale', 5);
+  assert.deepEqual(prog.learnedStructureIds, ['lig_coracoacromiale']);
+  assert.equal(prog.xp, 5);
+  assert.equal(prog.hearts, 5);
+
+  prog = completeLearnLessonProgress(
+    prog,
+    'shoulder_2_joints',
+    ['articulatio_humeri', 'articulatio_ac', 'lig_coracoacromiale', 'labrum_glenoidale'],
+    25,
+    '2026-11-28',
+  );
+  assert.equal(prog.learnedStructureIds?.length, 4);
+  assert.deepEqual(prog.completedLearnLessonIds, ['shoulder_2_joints']);
+  assert.equal(prog.xp, 30);
 });
