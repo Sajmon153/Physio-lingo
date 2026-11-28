@@ -6,11 +6,11 @@ import { DRACOLoader } from 'three/addons/loaders/DRACOLoader.js';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import {
   AlertTriangle,
+  ArrowLeft,
   Crosshair,
   Eye,
   EyeOff,
   FlipHorizontal2,
-  Layers,
   MapPin,
   Maximize2,
   Minimize2,
@@ -538,7 +538,6 @@ export const AnatomyViewport3D = React.forwardRef<
     const removeStructureModeRef = useRef(false);
     removeStructureModeRef.current = removeStructureMode;
     const [internalSelectedPartId, setInternalSelectedPartId] = useState<string | null>(null);
-    const activeSelectedPartId = effectiveSelectedId ?? internalSelectedPartId;
     const hotspotCardDismissedRef = useRef(false);
     const [isolatedMusclePartId, setIsolatedMusclePartId] = useState<string | null>(null);
     const [showHiddenPanel, setShowHiddenPanel] = useState(false);
@@ -850,7 +849,7 @@ export const AnatomyViewport3D = React.forwardRef<
           }
           const parentId = (zonePos.mesh.userData.id as string) || null;
           refs.selectedId = parentId;
-          setInternalSelectedPartId(parentId);
+          setInternalSelectedPartId(null);
           applyVisualHighlights();
           refs.focusHotspot?.(zonePos.landmark, true);
           refs.renderNow();
@@ -878,7 +877,7 @@ export const AnatomyViewport3D = React.forwardRef<
       setSelectedHotspot(null);
       selectedHotspotRef.current = null;
       refs.selectedId = primaryId;
-      setInternalSelectedPartId(primaryId);
+      setInternalSelectedPartId(null);
       if (isMuscle) {
         setBoneZoneMode('attachments');
         boneZoneModeRef.current = 'attachments';
@@ -4402,21 +4401,56 @@ export const AnatomyViewport3D = React.forwardRef<
           </div>
         )}
 
-        {/* Top-Right Structure Removal & Restore Controls on the 3D Model */}
+        {/* Top-Right Controls on the 3D Model: Wróć (arrow) | Usuń | Przywróć */}
         <div
           data-testid="viewport-top-right-remove-controls"
           className="absolute top-3 right-3 z-20 flex flex-wrap items-center justify-end gap-1.5"
         >
           <button
             type="button"
+            data-testid="top-right-undo-btn"
+            onClick={() => {
+              if (hiddenPartIds.length > 0) {
+                setHiddenPartIds((prev) => prev.slice(0, -1));
+              } else {
+                setRemoveStructureMode(false);
+                sceneRefs.current.resetCamera();
+              }
+            }}
+            title={
+              hiddenPartIds.length > 0
+                ? 'Cofnij usunięcie ostatniej struktury'
+                : 'Wróć do domyślnego widoku modelu 3D'
+            }
+            className="inline-flex items-center gap-1 rounded-xl border border-emerald-500/45 bg-[#0a1410]/88 px-2.5 py-1.5 text-xs font-extrabold text-emerald-100 shadow-lg backdrop-blur-md transition hover:border-emerald-400 hover:bg-[#14261c]"
+          >
+            <ArrowLeft className="h-3.5 w-3.5 shrink-0" />
+            <span>Wróć</span>
+          </button>
+
+          <button
+            type="button"
             data-testid="top-right-remove-structure-btn"
             onClick={() => {
-              setRemoveStructureMode((prev) => !prev);
+              const targetToRemove = effectiveSelectedId ?? internalSelectedPartId;
+              if (!removeStructureMode && targetToRemove && Boolean(partLabelsById[targetToRemove])) {
+                setHiddenPartIds((prev) =>
+                  prev.includes(targetToRemove) ? prev : [...prev, targetToRemove],
+                );
+                hotspotCardDismissedRef.current = true;
+                selectedHotspotRef.current = null;
+                setSelectedHotspot(null);
+                setInternalSelectedPartId(null);
+                onSelectPart(null);
+                setRemoveStructureMode(true);
+              } else {
+                setRemoveStructureMode((prev) => !prev);
+              }
             }}
             title={
               removeStructureMode
-                ? 'Tryb usuwania aktywny: kliknij dowolną strukturę na modelu 3D, aby ją usunąć (ukryć). Kliknij ponownie przycisk, aby wyłączyć.'
-                : 'Włącz tryb usuwania struktur na modelu 3D (kliknięcie struktury na modelu ukryje ją)'
+                ? 'Tryb usuwania aktywny: kliknij strukturę na modelu 3D, aby ją usunąć. Kliknij ponownie, aby wyłączyć.'
+                : 'Usuń zaznaczoną strukturę lub włącz tryb usuwania kliknięciem'
             }
             className={`inline-flex items-center gap-1.5 rounded-xl border px-2.5 py-1.5 text-xs font-extrabold shadow-lg backdrop-blur-md transition ${
               removeStructureMode
@@ -4425,56 +4459,29 @@ export const AnatomyViewport3D = React.forwardRef<
             }`}
           >
             <EyeOff className="h-3.5 w-3.5 shrink-0" />
-            <span>{removeStructureMode ? 'Usuwanie: WŁ. (kliknij model)' : 'Usuń strukturę'}</span>
+            <span>Usuń</span>
           </button>
 
-          {activeSelectedPartId && Boolean(partLabelsById[activeSelectedPartId]) && (
-            <button
-              type="button"
-              data-testid="cut-selected-structure-btn"
-              onClick={() => {
-                setHiddenPartIds((prev) =>
-                  prev.includes(activeSelectedPartId) ? prev : [...prev, activeSelectedPartId],
-                );
-                hotspotCardDismissedRef.current = true;
-                selectedHotspotRef.current = null;
-                setSelectedHotspot(null);
-                setInternalSelectedPartId(null);
-                onSelectPart(null);
-              }}
-              title="Usuń (ukryj) aktualnie zaznaczoną strukturę z modelu 3D"
-              className="inline-flex items-center gap-1 rounded-xl border border-amber-400 bg-amber-500/95 px-2.5 py-1.5 text-xs font-extrabold text-amber-950 shadow-lg backdrop-blur-md transition hover:bg-amber-400"
-            >
-              <X className="h-3.5 w-3.5 shrink-0" />
-              <span>Usuń zaznaczoną</span>
-            </button>
-          )}
-
-          {hiddenPartIds.length > 0 && (
-            <button
-              type="button"
-              data-testid="hidden-parts-toggle-btn"
-              onClick={() => {
-                setShowHiddenPanel((prev) => {
-                  const next = !prev;
-                  if (next) {
-                    setShowLayersPanel(false);
-                    setShowClippingPanel(false);
-                    setSelectedHotspot(null);
-                  }
-                  return next;
-                });
-              }}
-              className={`inline-flex items-center gap-1 rounded-xl border px-2.5 py-1.5 text-xs font-extrabold shadow-lg backdrop-blur-md transition ${
-                showHiddenPanel
-                  ? 'border-emerald-300 bg-emerald-600 text-white'
-                  : 'border-emerald-400/60 bg-[#0a1410]/88 text-emerald-200 hover:bg-emerald-900/70'
-              }`}
-            >
-              <Eye className="h-3.5 w-3.5 shrink-0" />
-              <span>Ukryte ({hiddenPartIds.length})</span>
-            </button>
-          )}
+          <button
+            type="button"
+            data-testid="top-right-restore-btn"
+            onClick={() => {
+              setHiddenPartIds([]);
+              setShowHiddenPanel(false);
+              setRemoveStructureMode(false);
+            }}
+            title="Przywróć wszystkie usunięte struktury na modelu 3D"
+            className={`inline-flex items-center gap-1.5 rounded-xl border px-2.5 py-1.5 text-xs font-extrabold shadow-lg backdrop-blur-md transition ${
+              hiddenPartIds.length > 0
+                ? 'border-emerald-400 bg-emerald-600 text-white hover:bg-emerald-500'
+                : 'border-emerald-500/45 bg-[#0a1410]/88 text-emerald-100 hover:border-emerald-400 hover:bg-[#14261c]'
+            }`}
+          >
+            <RotateCcw className="h-3.5 w-3.5 shrink-0" />
+            <span>
+              Przywróć{hiddenPartIds.length > 0 ? ` (${hiddenPartIds.length})` : ''}
+            </span>
+          </button>
         </div>
 
         {/* Floating Mobile-Ergonomic 3D Navigation Controls (+ / − / Rotate↔Pan / Recenter) */}
